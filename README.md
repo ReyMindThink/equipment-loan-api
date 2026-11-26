@@ -1,10 +1,12 @@
 # Equipment Loan API — AWS Serverless (Track C)
 
 Tugas Individu **AWS Cloud Computing — Week 12: Design & AWS Setup**
-Mahasiswa: Rasyid Rayhan Novandy · AWS Academy Learner Lab · Region `us-east-1`
+Mahasiswa: Rasyid Rayhan Novandy · AWS Academy (Learner Lab / Sandbox) · Region `us-east-1`
 
 REST API untuk mencatat **peminjaman alat laboratorium** (osiloskop, mikrokontroler, laptop, dsb.)
-dengan **API Gateway + Lambda + DynamoDB**, diprovisikan penuh lewat CloudFormation.
+dengan **Lambda Function URL + DynamoDB**, diprovisikan penuh lewat CloudFormation.
+
+> Catatan desain: rancangan awal memakai API Gateway, tetapi deploy di akun sandbox gagal dua kali dengan `AccessDenied apigateway:POST` (untuk role pengguna `voclabs` dan untuk `LabRole`). Titik masuk diganti Lambda Function URL, dan pengecekan API key dipindah ke dalam fungsi. Bukti kegagalan ada di `evidence/00_apigateway_denied.txt`.
 
 ![Architecture](docs/architecture.png)
 
@@ -13,10 +15,11 @@ dengan **API Gateway + Lambda + DynamoDB**, diprovisikan penuh lewat CloudFormat
 | Aspek | Keputusan | Alasan singkat |
 |---|---|---|
 | Use case | Peminjaman alat (equipment loans) | Satu entitas jelas, siklus hidup sederhana (BORROWED → RETURNED) |
-| Track | **C — Serverless** | Biaya idle ≈ 0, aman untuk kredit Learner Lab yang tidak bisa di-reset |
+| Track | **C — Serverless** | Biaya idle ≈ 0, aman untuk kredit lab yang tidak bisa di-reset |
 | Data store | DynamoDB on-demand | Tanpa server database yang harus dimatikan; akses by-key |
-| Auth | API key + usage plan | Cukup untuk lingkup lab; Cognito/JWT = pengembangan lanjutan |
-| IAM | `LabRole` (bawaan lab) | Learner Lab melarang `iam:CreateRole`; policy target ada di `iam/` |
+| Entry point | Lambda Function URL | API Gateway ditolak di sandbox (`apigateway:POST`) |
+| Auth | API key dicek di Lambda | Cukup untuk lingkup lab; Cognito/JWT = pengembangan lanjutan |
+| IAM | `LabRole` (bawaan lab) | Sandbox melarang `iam:CreateRole`; policy target ada di `iam/` |
 | IaC | CloudFormation (`template.yaml`) | Reproducible, bisa dihapus bersih dengan satu perintah |
 
 Detail lengkap ada di `docs/design-brief.pdf`.
@@ -43,7 +46,7 @@ Detail lengkap ada di `docs/design-brief.pdf`.
 | Update | `PUT /loans/{loan_id}` | `200` + item baru | `400`, `404` |
 | Delete | `DELETE /loans/{loan_id}` | `200` | `400`, `404` |
 
-Semua request wajib header `x-api-key`. Tanpa key → `403 Forbidden` dari API Gateway.
+Semua request wajib header `x-api-key`. Tanpa key atau key salah → `403 Forbidden` dari fungsi Lambda.
 
 Contoh:
 
@@ -54,7 +57,7 @@ curl -X POST "$API_URL/loans" -H "x-api-key: $API_KEY" -H "Content-Type: applica
 
 ## 4. Prasyarat
 
-- Akun **AWS Academy Learner Lab** (lab sudah *Start* dan indikator hijau).
+- Akun **AWS Academy** dengan lab yang sudah *Start* (indikator hijau).
 - **AWS CloudShell** (ikon `>_` di console) — sudah berisi AWS CLI, `jq`, `git`, `curl`. Tidak perlu install apa pun.
 - Untuk uji lokal (opsional): Python 3.12, `pip install -r requirements-dev.txt`.
 
@@ -62,7 +65,7 @@ curl -X POST "$API_URL/loans" -H "x-api-key: $API_KEY" -H "Content-Type: applica
 
 ```bash
 # Di AWS CloudShell (region us-east-1)
-git clone https://github.com/<username>/equipment-loan-api.git
+git clone https://github.com/ReyMindThink/equipment-loan-api.git
 cd equipment-loan-api
 
 ./scripts/deploy.sh              # package + deploy stack, simpan API_URL/API_KEY ke .env.deploy
@@ -72,14 +75,14 @@ cd equipment-loan-api
 ```
 
 Yang dilakukan `deploy.sh`: (1) cek kredensial, (2) buat bucket S3 artefak, (3) validasi & package template,
-(4) `cloudformation deploy` dengan `LabRole` sebagai execution role Lambda, (5) re-deploy stage API,
-(6) simpan URL + API key ke `.env.deploy` (di-`.gitignore`, **jangan commit**).
+(4) `cloudformation deploy` dengan `LabRole` sebagai service role dan execution role Lambda (API key acak dibuat di sini),
+(5) simpan URL + API key ke `.env.deploy` (di-`.gitignore`, **jangan commit**).
 
 ## 6. Pengujian
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                                  # 20 unit test (DynamoDB dimock dengan moto)
+pytest -q                                  # 27 unit test (DynamoDB dimock dengan moto)
 cfn-lint --ignore-checks W3002 -- template.yaml   # lint template (W3002 normal: diselesaikan oleh `package`)
 ```
 
@@ -89,13 +92,13 @@ Smoke test terhadap AWS: `scripts/smoke_test.sh` (lihat bagian 5). Hasil nyata d
 
 - DynamoDB `PAY_PER_REQUEST` dan Lambda 128 MB → biaya idle nol; seluruh uji coba ≪ 1 USD.
 - Tidak ada NAT Gateway, EC2, RDS, atau Load Balancer.
-- Retensi CloudWatch Logs 7 hari; usage plan membatasi 10 rps dan 5.000 request/hari.
+- Retensi CloudWatch Logs 7 hari. Tanpa API Gateway tidak ada throttling bawaan (lihat keterbatasan).
 - `teardown.sh` menghapus stack + bucket setelah bukti dikumpulkan.
 
 ## 8. Catatan keamanan
 
-- **In transit**: HTTPS (API Gateway) dan TLS (boto3 → DynamoDB).
-- **AuthN**: API key + throttling. API key bukan identitas pengguna — untuk produksi gunakan Cognito/JWT authorizer.
+- **In transit**: HTTPS (Function URL) dan TLS (boto3 → DynamoDB).
+- **AuthN**: API key acak 128-bit dicek di dalam Lambda (constant-time, fail closed). API key bukan identitas pengguna dan tersimpan sebagai environment variable — untuk produksi gunakan Secrets Manager dan Cognito/JWT authorizer.
 - **Input**: allow-list field, validasi tipe/panjang/tanggal, validasi UUID, penolakan field tak dikenal (mencegah mass assignment).
 - **Integritas data**: `ConditionExpression` pada PUT/DELETE → tidak ada "item hantu" dan tidak ada race check-then-act.
 - **IAM**: Lambda memakai `LabRole` (batasan lab). Policy least-privilege target: `iam/least-privilege-policy.json`.
@@ -106,14 +109,14 @@ Smoke test terhadap AWS: `scripts/smoke_test.sh` (lihat bagian 5). Hasil nyata d
 
 - `GET /loans` memakai `Scan` (cukup untuk ratusan item) → produksi: GSI pada `status` + `due_date`.
 - Belum ada autentikasi per-pengguna dan belum ada aturan "satu alat tidak boleh dipinjam ganda" (perlu entitas `Equipment` kedua).
-- Logging akses API Gateway tidak diaktifkan karena butuh role akun-level yang tidak bisa dibuat di Learner Lab.
+- Tanpa API Gateway, tidak ada usage plan/throttling bawaan; mitigasi di produksi: API Gateway + WAF atau batas concurrency.
 
 ## 10. Struktur repositori
 
 ```
-├── template.yaml            # IaC: DynamoDB, Lambda, API Gateway, usage plan, log group
+├── template.yaml            # IaC: DynamoDB, Lambda, Function URL, log group
 ├── src/app.py               # Lambda handler (routing, validasi, CRUD)
-├── tests/test_app.py        # 20 unit test (moto)
+├── tests/test_app.py        # 27 unit test (moto)
 ├── scripts/                 # deploy, connectivity_check, smoke_test, teardown
 ├── iam/                     # policy least-privilege (referensi)
 ├── docs/                    # diagram arsitektur + design brief
