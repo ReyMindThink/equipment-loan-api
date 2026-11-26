@@ -1,6 +1,7 @@
 """Equipment Loan API - AWS Lambda handler.
 
-Invoked by Amazon API Gateway (REST API, Lambda proxy integration).
+Exposed through a Lambda Function URL (payload format 2.0). Every request must
+carry a valid ``x-api-key`` header, which is checked here (fail closed).
 Persists one entity, ``Loan``, in a DynamoDB table and exposes CRUD routes:
 
     POST   /loans              create a loan            -> 201
@@ -16,6 +17,7 @@ Design notes
 - Internal errors are logged but never echoed to the client.
 """
 import base64
+import hmac
 import json
 import logging
 import os
@@ -38,6 +40,8 @@ UPDATE_FIELDS = CREATE_FIELDS | {"status"}
 MAX_LIST_LIMIT = 100
 DEFAULT_LIST_LIMIT = 50
 
+_COLLECTION_RE = re.compile(r"^/loans/?$")
+_ITEM_RE = re.compile(r"^/loans/([^/]+)/?$")
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
@@ -291,24 +295,51 @@ ROUTES = {
 
 
 # --------------------------------------------------------------------------
+# Authentication and routing
+# --------------------------------------------------------------------------
+def is_authorised(event):
+    """Constant-time API key check. No configured key means nobody gets in."""
+    expected = os.environ.get("API_KEY", "")
+    supplied = (event.get("headers") or {}).get("x-api-key", "")
+    return bool(expected) and hmac.compare_digest(
+        supplied.encode("utf-8"), expected.encode("utf-8")
+    )
+
+
+def resolve(event):
+    """Map a Function URL (v2) event to (method, route, path_parameters)."""
+    http = (event.get("requestContext") or {}).get("http") or {}
+    method = http.get("method", "").upper()
+    path = event.get("rawPath", "")
+    if _COLLECTION_RE.match(path):
+        return method, "/loans", {}
+    match = _ITEM_RE.match(path)
+    if match:
+        return method, "/loans/{loan_id}", {"loan_id": match.group(1)}
+    return method, None, {}
+
+
+# --------------------------------------------------------------------------
 # Entry point
 # --------------------------------------------------------------------------
 def handler(event, context):
-    method = event.get("httpMethod", "")
-    resource = event.get("resource", "")
+    method, route_name, params = resolve(event)
     LOG.info(
         json.dumps(
             {
                 "msg": "request",
                 "method": method,
-                "resource": resource,
+                "route": route_name,
                 "request_id": getattr(context, "aws_request_id", None),
             }
         )
     )
-    route = ROUTES.get((method, resource))
+    if not is_authorised(event):
+        return response(403, {"message": "Forbidden"})
+    route = ROUTES.get((method, route_name))
     if route is None:
         return response(404, {"error": "Route not found."})
+    event["pathParameters"] = params
     try:
         return route(event)
     except ApiError as err:

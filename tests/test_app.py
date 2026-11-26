@@ -13,6 +13,7 @@ os.environ.setdefault("AWS_DEFAULT_REGION", "us-east-1")
 os.environ.setdefault("AWS_ACCESS_KEY_ID", "testing")
 os.environ.setdefault("AWS_SECRET_ACCESS_KEY", "testing")
 os.environ["TABLE_NAME"] = "EquipmentLoans"
+os.environ["API_KEY"] = "test-key-0123456789"
 
 import app  # noqa: E402
 
@@ -32,15 +33,23 @@ def table():
         app._table = None
 
 
-def call(method, resource, body=None, loan_id=None, query=None):
-    event = {
-        "httpMethod": method,
-        "resource": resource,
-        "pathParameters": {"loan_id": loan_id} if loan_id else None,
+def make_event(method, path, body=None, query=None, key="test-key-0123456789"):
+    """Build a Lambda Function URL (payload v2) event."""
+    headers = {"content-type": "application/json"}
+    if key is not None:
+        headers["x-api-key"] = key
+    return {
+        "rawPath": path,
+        "headers": headers,
         "queryStringParameters": query,
+        "requestContext": {"http": {"method": method, "path": path}},
         "body": json.dumps(body) if body is not None else None,
     }
-    result = app.handler(event, None)
+
+
+def call(method, resource, body=None, loan_id=None, query=None):
+    path = resource.replace("{loan_id}", loan_id) if loan_id else resource
+    result = app.handler(make_event(method, path, body, query), None)
     return result["statusCode"], json.loads(result["body"])
 
 
@@ -94,10 +103,10 @@ def test_create_rejects_missing_fields_and_bad_json(table):
     assert status == 400
     status, _ = call("POST", "/loans")  # no body
     assert status == 400
-    bad = app.handler({"httpMethod": "POST", "resource": "/loans", "body": "{oops"}, None)
-    assert bad["statusCode"] == 400
-    arr = app.handler({"httpMethod": "POST", "resource": "/loans", "body": "[1]"}, None)
-    assert arr["statusCode"] == 400
+    for raw in ("{oops", "[1]"):
+        event = make_event("POST", "/loans")
+        event["body"] = raw
+        assert app.handler(event, None)["statusCode"] == 400
 
 
 # ------------------------------- Read -------------------------------------
@@ -194,3 +203,27 @@ def test_unknown_route_and_unexpected_error(table, monkeypatch):
     status, body = new_loan()
     assert status == 500
     assert "secret" not in json.dumps(body)  # no internal leakage
+
+
+# ---------------------------- Authentication ------------------------------
+@pytest.mark.parametrize("key", [None, "", "wrong-key", "test-key-0123456789 "])
+def test_missing_or_wrong_api_key_is_rejected(table, key):
+    result = app.handler(make_event("GET", "/loans", key=key), None)
+    assert result["statusCode"] == 403
+    assert json.loads(result["body"]) == {"message": "Forbidden"}
+
+
+def test_unknown_route_without_key_does_not_leak_existence(table):
+    result = app.handler(make_event("GET", "/admin", key=None), None)
+    assert result["statusCode"] == 403
+
+
+def test_no_configured_key_denies_everyone(table, monkeypatch):
+    monkeypatch.delenv("API_KEY")
+    result = app.handler(make_event("GET", "/loans", key=""), None)
+    assert result["statusCode"] == 403
+
+
+def test_trailing_slash_is_accepted(table):
+    result = app.handler(make_event("GET", "/loans/"), None)
+    assert result["statusCode"] == 200
