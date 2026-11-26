@@ -28,9 +28,9 @@ aws lambda get-function-configuration --function-name equipment-loan-handler \
   --query '{Name:FunctionName,Runtime:Runtime,Memory:MemorySize,Timeout:Timeout,State:State,Role:Role}' \
   --output table
 
-step "5. API Gateway REST API"
-aws apigateway get-rest-apis \
-  --query "items[?name=='equipment-loan-api'].{Name:name,Id:id}" --output table
+step "5. Lambda Function URL (public endpoint, auth is done by the function)"
+aws lambda get-function-url-config --function-name equipment-loan-handler \
+  --query '{Url:FunctionUrl,AuthType:AuthType}' --output table
 
 step "6. Security check - request WITHOUT API key must be rejected (expect HTTP 403)"
 curl -s -w "\nHTTP %{http_code}\n" "${API_URL}/loans"
