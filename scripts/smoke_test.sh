@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# End-to-end CRUD test against the deployed API.
-# Prints PASS/FAIL per call and exits non-zero if any status differs from the expectation.
+# CRUD test against the deployed API. Prints PASS or FAIL for each call.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091

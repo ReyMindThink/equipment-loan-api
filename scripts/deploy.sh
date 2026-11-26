@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Deploy the Equipment Loan API to the current AWS account (AWS Academy sandbox).
-# Run from AWS CloudShell (or any shell with the lab credentials):  ./scripts/deploy.sh
+# Deploys the stack to the current AWS account. Run from AWS CloudShell: ./scripts/deploy.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -11,7 +10,7 @@ export AWS_DEFAULT_REGION="$REGION"
 echo "==> [1/5] Verifying credentials"
 ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
 echo "    account=${ACCOUNT_ID} region=${REGION}"
-# The lab forbids creating IAM roles, so the pre-provisioned LabRole is reused.
+# The lab does not allow creating IAM roles, so use the existing LabRole.
 LAB_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/LabRole"
 
 echo "==> [2/5] Preparing S3 artifact bucket"
@@ -33,7 +32,7 @@ aws cloudformation validate-template --template-body file://template.yaml >/dev/
 aws cloudformation package --template-file template.yaml \
   --s3-bucket "$BUCKET" --output-template-file packaged.yaml >/dev/null
 
-# Re-use the previous key on re-runs so existing clients keep working.
+# Keep the same API key when the script is run again.
 if [ -f .env.deploy ]; then
   # shellcheck disable=SC1091
   source .env.deploy
@@ -46,7 +45,7 @@ aws cloudformation deploy --template-file packaged.yaml --stack-name "$STACK" \
   --role-arn "$LAB_ROLE_ARN" \
   --no-fail-on-empty-changeset
 
-echo "==> [5/5] Saving connection details to .env.deploy (git-ignored)"
+echo "==> [5/5] Saving connection details to .env.deploy"
 FUNCTION_URL="$(aws cloudformation describe-stacks --stack-name "$STACK" \
   --query "Stacks[0].Outputs[?OutputKey=='FunctionUrl'].OutputValue" --output text)"
 API_URL="${FUNCTION_URL%/}"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Remove everything created by deploy.sh (keeps the Learner Lab budget clean).
+# Deletes the stack and the S3 bucket created by deploy.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-us-east-1}}"
