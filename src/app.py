@@ -1,20 +1,13 @@
-"""Equipment Loan API - AWS Lambda handler.
+"""Lambda handler for the Equipment Loan API (Lambda Function URL, payload v2).
 
-Exposed through a Lambda Function URL (payload format 2.0). Every request must
-carry a valid ``x-api-key`` header, which is checked here (fail closed).
-Persists one entity, ``Loan``, in a DynamoDB table and exposes CRUD routes:
+Routes:
+    POST   /loans              create a loan
+    GET    /loans              list loans (?status=, ?limit=)
+    GET    /loans/{loan_id}    read one loan
+    PUT    /loans/{loan_id}    update a loan
+    DELETE /loans/{loan_id}    delete a loan
 
-    POST   /loans              create a loan            -> 201
-    GET    /loans              list loans (optional)    -> 200
-    GET    /loans/{loan_id}    read one loan            -> 200 / 404
-    PUT    /loans/{loan_id}    update mutable fields    -> 200 / 404
-    DELETE /loans/{loan_id}    delete a loan            -> 200 / 404
-
-Design notes
-- Input is validated against an allow-list of fields (no mass assignment).
-- Writes use ConditionExpressions so PUT/DELETE never silently create or
-  hide a missing item (no check-then-act race).
-- Internal errors are logged but never echoed to the client.
+Every request needs a valid x-api-key header.
 """
 import base64
 import hmac
@@ -51,7 +44,7 @@ _table = None
 
 
 class ApiError(Exception):
-    """An error that maps directly to an HTTP response."""
+    """Error that is returned to the client as an HTTP response."""
 
     def __init__(self, status, message):
         super().__init__(message)
@@ -59,11 +52,8 @@ class ApiError(Exception):
         self.message = message
 
 
-# --------------------------------------------------------------------------
-# Helpers
-# --------------------------------------------------------------------------
 def get_table():
-    """Create the DynamoDB Table handle lazily (re-used across warm invokes)."""
+    """Create the table handle once and reuse it."""
     global _table
     if _table is None:
         _table = boto3.resource("dynamodb").Table(TABLE_NAME)
@@ -73,7 +63,7 @@ def get_table():
 def _json_default(obj):
     if isinstance(obj, Decimal):
         return int(obj) if obj == obj.to_integral_value() else float(obj)
-    raise TypeError(f"Not serialisable: {type(obj)}")
+    raise TypeError(f"Cannot serialize: {type(obj)}")
 
 
 def response(status, body):
@@ -115,7 +105,7 @@ def parse_body(event):
 
 
 def validate_fields(data, allowed, *, require_all, creating):
-    """Validate and normalise a payload. Returns a clean dict."""
+    """Check the payload and return only the allowed, cleaned fields."""
     unknown = set(data) - allowed
     if unknown:
         raise ApiError(400, f"Unknown field(s): {', '.join(sorted(unknown))}.")
@@ -167,9 +157,6 @@ def get_loan_id(event):
     return loan_id
 
 
-# --------------------------------------------------------------------------
-# Route handlers
-# --------------------------------------------------------------------------
 def create_loan(event):
     data = validate_fields(
         parse_body(event), CREATE_FIELDS, require_all=True, creating=True
@@ -216,8 +203,8 @@ def list_loans(event):
         kwargs["ExpressionAttributeValues"] = {":s": status}
 
     items, start_key = [], None
-    # Scan is acceptable at this scale; a GSI on `status` is the production fix
-    # (see docs/design-brief). Loop because FilterExpression applies per page.
+    # A scan is fine for a small table. The filter runs after each page is
+    # read, so keep scanning until there are enough items.
     while len(items) < limit:
         if start_key:
             kwargs["ExclusiveStartKey"] = start_key
@@ -248,7 +235,7 @@ def update_loan(event):
 
     names, values, set_parts = {}, {}, []
     for i, (key, value) in enumerate(sets.items()):
-        names[f"#k{i}"] = key  # aliases avoid DynamoDB reserved words ("status")
+        names[f"#k{i}"] = key  # "status" is a reserved word in DynamoDB
         values[f":v{i}"] = value
         set_parts.append(f"#k{i} = :v{i}")
     expression = "SET " + ", ".join(set_parts)
@@ -294,11 +281,8 @@ ROUTES = {
 }
 
 
-# --------------------------------------------------------------------------
-# Authentication and routing
-# --------------------------------------------------------------------------
-def is_authorised(event):
-    """Constant-time API key check. No configured key means nobody gets in."""
+def is_authorized(event):
+    """Compare the x-api-key header with the API_KEY environment variable."""
     expected = os.environ.get("API_KEY", "")
     supplied = (event.get("headers") or {}).get("x-api-key", "")
     return bool(expected) and hmac.compare_digest(
@@ -307,7 +291,7 @@ def is_authorised(event):
 
 
 def resolve(event):
-    """Map a Function URL (v2) event to (method, route, path_parameters)."""
+    """Return (method, route name, path parameters) for a Function URL event."""
     http = (event.get("requestContext") or {}).get("http") or {}
     method = http.get("method", "").upper()
     path = event.get("rawPath", "")
@@ -319,9 +303,6 @@ def resolve(event):
     return method, None, {}
 
 
-# --------------------------------------------------------------------------
-# Entry point
-# --------------------------------------------------------------------------
 def handler(event, context):
     method, route_name, params = resolve(event)
     LOG.info(
@@ -334,8 +315,8 @@ def handler(event, context):
             }
         )
     )
-    if not is_authorised(event):
-        return response(403, {"message": "Forbidden"})
+    if not is_authorized(event):
+        return response(403, {"error": "Forbidden"})
     route = ROUTES.get((method, route_name))
     if route is None:
         return response(404, {"error": "Route not found."})
@@ -344,6 +325,6 @@ def handler(event, context):
         return route(event)
     except ApiError as err:
         return response(err.status, {"error": err.message})
-    except Exception:  # noqa: BLE001 - last-resort guard; details go to logs only
+    except Exception:  # log the details, return a generic message
         LOG.exception("Unhandled error")
         return response(500, {"error": "Internal server error."})

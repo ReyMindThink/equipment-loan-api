@@ -1,4 +1,4 @@
-"""Unit tests for the Lambda handler, run against a mocked DynamoDB (moto)."""
+"""Unit tests for the Lambda handler (DynamoDB is mocked with moto)."""
 import json
 import os
 import sys
@@ -28,13 +28,13 @@ def table():
             AttributeDefinitions=[{"AttributeName": "loan_id", "AttributeType": "S"}],
             BillingMode="PAY_PER_REQUEST",
         )
-        app._table = None  # force the handler to bind to the mocked table
+        app._table = None  # make the handler use the mocked table
         yield
         app._table = None
 
 
 def make_event(method, path, body=None, query=None, key="test-key-0123456789"):
-    """Build a Lambda Function URL (payload v2) event."""
+    """Build a Function URL (v2) event."""
     headers = {"content-type": "application/json"}
     if key is not None:
         headers["x-api-key"] = key
@@ -67,8 +67,7 @@ def new_loan(**overrides):
     return call("POST", "/loans", payload)
 
 
-# ------------------------------ Create ------------------------------------
-def test_create_returns_201_with_server_generated_fields(table):
+def test_create_returns_201(table):
     status, body = new_loan(notes="Lab IoT")
     assert status == 201
     assert body["status"] == "BORROWED"
@@ -89,7 +88,7 @@ def test_create_returns_201_with_server_generated_fields(table):
         {"due_date": "2000-01-01"},  # in the past
         {"notes": "n" * 501},
         {"status": "RETURNED"},  # not accepted on create
-        {"loan_id": "my-own-id"},  # mass assignment attempt
+        {"loan_id": "my-own-id"},  # client must not set its own id
     ],
 )
 def test_create_rejects_invalid_input(table, overrides):
@@ -109,7 +108,6 @@ def test_create_rejects_missing_fields_and_bad_json(table):
         assert app.handler(event, None)["statusCode"] == 400
 
 
-# ------------------------------- Read -------------------------------------
 def test_get_existing_and_missing(table):
     _, created = new_loan()
     status, body = call("GET", "/loans/{loan_id}", loan_id=created["loan_id"])
@@ -143,8 +141,7 @@ def test_list_with_filter_and_limit(table):
     assert call("GET", "/loans", query={"limit": "abc"})[0] == 400
 
 
-# ------------------------------ Update ------------------------------------
-def test_update_status_sets_and_clears_returned_at(table):
+def test_update_status_sets_returned_at(table):
     _, created = new_loan()
     lid = created["loan_id"]
 
@@ -156,7 +153,7 @@ def test_update_status_sets_and_clears_returned_at(table):
     assert status == 200 and "returned_at" not in body
 
 
-def test_update_changes_fields_and_keeps_others(table):
+def test_update_changes_fields(table):
     _, created = new_loan()
     new_due = future(14)
     status, body = call(
@@ -179,11 +176,10 @@ def test_update_validation_and_not_found(table):
     missing = "00000000-0000-4000-8000-000000000000"
     status, _ = call("PUT", "/loans/{loan_id}", {"notes": "x"}, loan_id=missing)
     assert status == 404
-    # A failed update must not create the item as a side effect.
+    # the failed update must not have created the item
     assert call("GET", "/loans/{loan_id}", loan_id=missing)[0] == 404
 
 
-# ------------------------------ Delete ------------------------------------
 def test_delete_then_gone(table):
     _, created = new_loan()
     lid = created["loan_id"]
@@ -192,8 +188,7 @@ def test_delete_then_gone(table):
     assert call("DELETE", "/loans/{loan_id}", loan_id=lid)[0] == 404
 
 
-# ------------------------------ Routing -----------------------------------
-def test_unknown_route_and_unexpected_error(table, monkeypatch):
+def test_unknown_route_and_server_error(table, monkeypatch):
     assert call("PATCH", "/loans")[0] == 404
 
     def boom():
@@ -202,23 +197,22 @@ def test_unknown_route_and_unexpected_error(table, monkeypatch):
     monkeypatch.setattr(app, "get_table", boom)
     status, body = new_loan()
     assert status == 500
-    assert "secret" not in json.dumps(body)  # no internal leakage
+    assert "secret" not in json.dumps(body)
 
 
-# ---------------------------- Authentication ------------------------------
 @pytest.mark.parametrize("key", [None, "", "wrong-key", "test-key-0123456789 "])
-def test_missing_or_wrong_api_key_is_rejected(table, key):
+def test_wrong_api_key_returns_403(table, key):
     result = app.handler(make_event("GET", "/loans", key=key), None)
     assert result["statusCode"] == 403
-    assert json.loads(result["body"]) == {"message": "Forbidden"}
+    assert json.loads(result["body"]) == {"error": "Forbidden"}
 
 
-def test_unknown_route_without_key_does_not_leak_existence(table):
+def test_unknown_route_without_key_returns_403(table):
     result = app.handler(make_event("GET", "/admin", key=None), None)
     assert result["statusCode"] == 403
 
 
-def test_no_configured_key_denies_everyone(table, monkeypatch):
+def test_no_api_key_configured_returns_403(table, monkeypatch):
     monkeypatch.delenv("API_KEY")
     result = app.handler(make_event("GET", "/loans", key=""), None)
     assert result["statusCode"] == 403
