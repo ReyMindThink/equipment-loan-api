@@ -1,124 +1,86 @@
-# Equipment Loan API — AWS Serverless (Track C)
+# Equipment Loan API
 
-Tugas Individu **AWS Cloud Computing — Week 12: Design & AWS Setup**
-Mahasiswa: Rasyid Rayhan Novandy · AWS Academy (Learner Lab / Sandbox) · Region `us-east-1`
+Tugas individu AWS Cloud Computing, Week 12 (Design & AWS Setup), Track C (Serverless).
+Rasyid Rayhan Novandy, Teknologi Informasi UGM.
 
-REST API untuk mencatat **peminjaman alat laboratorium** (osiloskop, mikrokontroler, laptop, dsb.)
-dengan **Lambda Function URL + DynamoDB**, diprovisikan penuh lewat CloudFormation.
+API sederhana untuk mencatat peminjaman alat laboratorium. Dibuat dengan AWS Lambda, Lambda Function URL, dan DynamoDB di AWS Academy Learner Lab (us-east-1). Semua resource dibuat lewat satu template CloudFormation.
 
-> Catatan desain: rancangan awal memakai API Gateway, tetapi deploy di akun sandbox gagal dua kali dengan `AccessDenied apigateway:POST` (untuk role pengguna `voclabs` dan untuk `LabRole`). Titik masuk diganti Lambda Function URL, dan pengecekan API key dipindah ke dalam fungsi. Bukti kegagalan ada di `evidence/00_apigateway_denied.txt`.
+![Arsitektur](docs/architecture.png)
 
-![Architecture](docs/architecture.png)
+Awalnya saya merencanakan API Gateway di depan Lambda. Saat deploy ke sandbox, API Gateway ditolak (`AccessDenied apigateway:POST`) baik untuk role `voclabs` maupun `LabRole`. Karena itu saya memakai Lambda Function URL, dan pengecekan API key saya pindahkan ke dalam fungsi Lambda.
 
-## 1. Use case & keputusan desain
+## Entitas dan endpoint
 
-| Aspek | Keputusan | Alasan singkat |
+Satu entitas, `Loan`:
+
+- `loan_id`: UUID, dibuat oleh server (partition key)
+- `equipment_name`, `borrower_name`: teks 1-100 karakter, wajib
+- `due_date`: tanggal `YYYY-MM-DD`, wajib
+- `status`: `BORROWED` atau `RETURNED`
+- `notes`: teks sampai 500 karakter, opsional
+- `borrowed_at`, `created_at`, `updated_at`, `returned_at`: diisi server
+
+| Operasi | Request | Hasil |
 |---|---|---|
-| Use case | Peminjaman alat (equipment loans) | Satu entitas jelas, siklus hidup sederhana (BORROWED → RETURNED) |
-| Track | **C — Serverless** | Biaya idle ≈ 0, aman untuk kredit lab yang tidak bisa di-reset |
-| Data store | DynamoDB on-demand | Tanpa server database yang harus dimatikan; akses by-key |
-| Entry point | Lambda Function URL | API Gateway ditolak di sandbox (`apigateway:POST`) |
-| Auth | API key dicek di Lambda | Cukup untuk lingkup lab; Cognito/JWT = pengembangan lanjutan |
-| IAM | `LabRole` (bawaan lab) | Sandbox melarang `iam:CreateRole`; policy target ada di `iam/` |
-| IaC | CloudFormation (`template.yaml`) | Reproducible, bisa dihapus bersih dengan satu perintah |
+| Create | `POST /loans` | 201 |
+| Read | `GET /loans/{loan_id}` dan `GET /loans` (opsi `?status=`, `?limit=`) | 200, 404 jika tidak ada |
+| Update | `PUT /loans/{loan_id}` | 200, 404 jika tidak ada |
+| Delete | `DELETE /loans/{loan_id}` | 200, 404 jika tidak ada |
 
-Detail lengkap ada di `docs/design-brief.pdf`.
+Setiap request harus membawa header `x-api-key`. Tanpa key atau dengan key salah, API membalas 403. Input yang tidak valid dibalas 400.
 
-## 2. Entitas `Loan`
+## Cara deploy
 
-| Atribut | Tipe | Keterangan |
-|---|---|---|
-| `loan_id` | String (UUID v4) | Partition key, dibuat server |
-| `equipment_name` | String 1–100 | Wajib |
-| `borrower_name` | String 1–100 | Wajib |
-| `due_date` | String `YYYY-MM-DD` | Wajib, tidak boleh di masa lalu saat dibuat |
-| `status` | `BORROWED` \| `RETURNED` | Default `BORROWED` |
-| `notes` | String ≤ 500 | Opsional |
-| `borrowed_at`, `created_at`, `updated_at`, `returned_at` | ISO-8601 UTC | Diisi server |
-
-## 3. Endpoint
-
-| Operasi | Method & path | Sukses | Error |
-|---|---|---|---|
-| Create | `POST /loans` | `201` + item | `400` validasi |
-| Read (satu) | `GET /loans/{loan_id}` | `200` | `400` id tidak valid, `404` |
-| Read (daftar, tambahan) | `GET /loans?status=&limit=` | `200` | `400` |
-| Update | `PUT /loans/{loan_id}` | `200` + item baru | `400`, `404` |
-| Delete | `DELETE /loans/{loan_id}` | `200` | `400`, `404` |
-
-Semua request wajib header `x-api-key`. Tanpa key atau key salah → `403 Forbidden` dari fungsi Lambda.
-
-Contoh:
+Dijalankan di AWS CloudShell (region us-east-1) setelah lab di-start:
 
 ```bash
-curl -X POST "$API_URL/loans" -H "x-api-key: $API_KEY" -H "Content-Type: application/json" \
-  -d '{"equipment_name":"Oscilloscope Rigol DS1054Z","borrower_name":"Rasyid","due_date":"2026-12-10"}'
-```
-
-## 4. Prasyarat
-
-- Akun **AWS Academy** dengan lab yang sudah *Start* (indikator hijau).
-- **AWS CloudShell** (ikon `>_` di console) — sudah berisi AWS CLI, `jq`, `git`, `curl`. Tidak perlu install apa pun.
-- Untuk uji lokal (opsional): Python 3.12, `pip install -r requirements-dev.txt`.
-
-## 5. Deployment plan (urutan eksekusi)
-
-```bash
-# Di AWS CloudShell (region us-east-1)
 git clone https://github.com/ReyMindThink/equipment-loan-api.git
 cd equipment-loan-api
-
-./scripts/deploy.sh              # package + deploy stack, simpan API_URL/API_KEY ke .env.deploy
-./scripts/connectivity_check.sh  # bukti konektivitas AWS (identity, resource, 403 tanpa key, 200 dengan key)
-./scripts/smoke_test.sh          # uji CRUD end-to-end (PASS/FAIL per langkah)
-./scripts/teardown.sh            # SELESAI? hapus semua resource (hemat kredit)
+./scripts/deploy.sh
 ```
 
-Yang dilakukan `deploy.sh`: (1) cek kredensial, (2) buat bucket S3 artefak, (3) validasi & package template,
-(4) `cloudformation deploy` dengan `LabRole` sebagai service role dan execution role Lambda (API key acak dibuat di sini),
-(5) simpan URL + API key ke `.env.deploy` (di-`.gitignore`, **jangan commit**).
+`deploy.sh` membuat bucket S3 untuk kode, mem-package template, lalu men-deploy stack `equipment-loan-stack` dengan `LabRole` sebagai role. API key dibuat acak dan disimpan di `.env.deploy` bersama URL API. File itu ada di `.gitignore`, jadi tidak ikut ter-commit.
 
-## 6. Pengujian
+## Cara uji
+
+Uji lokal (DynamoDB dimock dengan moto):
 
 ```bash
 pip install -r requirements-dev.txt
-pytest -q                                  # 27 unit test (DynamoDB dimock dengan moto)
-cfn-lint --ignore-checks W3002 -- template.yaml   # lint template (W3002 normal: diselesaikan oleh `package`)
+pytest -q
+cfn-lint --ignore-checks W3002 -- template.yaml
 ```
 
-Smoke test terhadap AWS: `scripts/smoke_test.sh` (lihat bagian 5). Hasil nyata disimpan di `evidence/`.
+Uji ke AWS, setelah deploy:
 
-## 7. Kontrol biaya (kredit Learner Lab tidak bisa di-reset)
-
-- DynamoDB `PAY_PER_REQUEST` dan Lambda 128 MB → biaya idle nol; seluruh uji coba ≪ 1 USD.
-- Tidak ada NAT Gateway, EC2, RDS, atau Load Balancer.
-- Retensi CloudWatch Logs 7 hari. Tanpa API Gateway tidak ada throttling bawaan (lihat keterbatasan).
-- `teardown.sh` menghapus stack + bucket setelah bukti dikumpulkan.
-
-## 8. Catatan keamanan
-
-- **In transit**: HTTPS (Function URL) dan TLS (boto3 → DynamoDB).
-- **AuthN**: API key acak 128-bit dicek di dalam Lambda (constant-time, fail closed). API key bukan identitas pengguna dan tersimpan sebagai environment variable — untuk produksi gunakan Secrets Manager dan Cognito/JWT authorizer.
-- **Input**: allow-list field, validasi tipe/panjang/tanggal, validasi UUID, penolakan field tak dikenal (mencegah mass assignment).
-- **Integritas data**: `ConditionExpression` pada PUT/DELETE → tidak ada "item hantu" dan tidak ada race check-then-act.
-- **IAM**: Lambda memakai `LabRole` (batasan lab). Policy least-privilege target: `iam/least-privilege-policy.json`.
-- **Jaringan**: tanpa VPC by design (tidak ada server/port untuk dikelola, tanpa biaya NAT). Jika Lambda dipindah ke VPC, tambahkan *Gateway VPC Endpoint* untuk DynamoDB.
-- **Rahasia**: API key tidak pernah di-commit; `.env.deploy` di-`.gitignore`.
-
-## 9. Keterbatasan yang diketahui & pengembangan lanjutan
-
-- `GET /loans` memakai `Scan` (cukup untuk ratusan item) → produksi: GSI pada `status` + `due_date`.
-- Belum ada autentikasi per-pengguna dan belum ada aturan "satu alat tidak boleh dipinjam ganda" (perlu entitas `Equipment` kedua).
-- Tanpa API Gateway, tidak ada usage plan/throttling bawaan; mitigasi di produksi: API Gateway + WAF atau batas concurrency.
-
-## 10. Struktur repositori
-
+```bash
+./scripts/connectivity_check.sh   # identitas, resource, 403 tanpa key, 200 dengan key
+./scripts/smoke_test.sh           # CRUD lengkap, tiap langkah PASS atau FAIL
 ```
-├── template.yaml            # IaC: DynamoDB, Lambda, Function URL, log group
-├── src/app.py               # Lambda handler (routing, validasi, CRUD)
-├── tests/test_app.py        # 27 unit test (moto)
-├── scripts/                 # deploy, connectivity_check, smoke_test, teardown
-├── iam/                     # policy least-privilege (referensi)
-├── docs/                    # diagram arsitektur + design brief
-└── evidence/                # screenshot & output pengujian AWS
+
+Contoh pemanggilan:
+
+```bash
+source .env.deploy
+curl -X POST "$API_URL/loans" -H "x-api-key: $API_KEY" -H "Content-Type: application/json" \
+  -d '{"equipment_name":"Arduino Uno R3","borrower_name":"Rasyid","due_date":"2026-12-10"}'
 ```
+
+Setelah selesai, hapus semua resource dengan `./scripts/teardown.sh`.
+
+## Keamanan dan keterbatasan
+
+- Lambda memakai `LabRole` karena sandbox tidak mengizinkan membuat role baru. Izin `LabRole` lebih luas dari yang dibutuhkan. Policy yang seharusnya dipakai ada di `iam/least-privilege-policy.json`.
+- Tidak ada VPC. Lambda dan DynamoDB adalah layanan terkelola, jadi tidak ada server atau port yang harus diamankan.
+- API key disimpan sebagai environment variable Lambda dan bukan identitas pengguna. Untuk produksi, ini perlu diganti dengan Secrets Manager dan Cognito.
+- Tanpa API Gateway tidak ada throttling bawaan.
+- `GET /loans` memakai Scan. Ini cukup untuk data kecil, dan untuk data besar perlu index pada `status`.
+
+## Struktur
+
+- `template.yaml`: template CloudFormation (DynamoDB, Lambda, Function URL, log group)
+- `src/app.py`: kode Lambda
+- `tests/`: unit test
+- `scripts/`: deploy, uji, dan teardown
+- `iam/`: policy least-privilege sebagai referensi
+- `docs/`: diagram arsitektur dan design brief
