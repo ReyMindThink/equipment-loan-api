@@ -1,0 +1,230 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Equipment Loan API - API Gateway (REST) + Lambda + DynamoDB.
+  AWS Cloud Computing Individual Project, Week 12 (Track C - Serverless).
+  Designed for AWS Academy Learner Lab: no IAM resources are created; the
+  pre-provisioned LabRole is used as the Lambda execution role.
+
+Parameters:
+  LabRoleArn:
+    Type: String
+    Description: ARN of the pre-existing LabRole (arn:aws:iam::<account-id>:role/LabRole).
+    AllowedPattern: "^arn:aws:iam::[0-9]{12}:role/.+$"
+  TableName:
+    Type: String
+    Default: EquipmentLoans
+    Description: DynamoDB table name.
+
+Resources:
+  # ------------------------------------------------------------------ Data
+  LoansTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Ref TableName
+      BillingMode: PAY_PER_REQUEST # no idle cost, protects the Learner Lab budget
+      AttributeDefinitions:
+        - AttributeName: loan_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: loan_id
+          KeyType: HASH
+      Tags:
+        - Key: project
+          Value: equipment-loan-api
+
+  # --------------------------------------------------------------- Compute
+  LoanFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/equipment-loan-handler
+      RetentionInDays: 7 # bounded log retention = bounded cost
+
+  LoanFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: LoanFunctionLogGroup
+    Properties:
+      FunctionName: equipment-loan-handler
+      Runtime: python3.12
+      Handler: app.handler
+      Role: !Ref LabRoleArn
+      Code: src/ # replaced by an S3 location by `aws cloudformation package`
+      MemorySize: 128
+      Timeout: 10
+      Environment:
+        Variables:
+          TABLE_NAME: !Ref LoansTable
+          LOG_LEVEL: INFO
+      Tags:
+        - Key: project
+          Value: equipment-loan-api
+
+  ApiInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref LoanFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:${AWS::Partition}:execute-api:${AWS::Region}:${AWS::AccountId}:${RestApi}/*/*/loans*
+
+  # ------------------------------------------------------------------- API
+  RestApi:
+    Type: AWS::ApiGateway::RestApi
+    Properties:
+      Name: equipment-loan-api
+      Description: Equipment loan CRUD API (Week 12)
+      EndpointConfiguration:
+        Types:
+          - REGIONAL
+
+  LoansResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !GetAtt RestApi.RootResourceId
+      PathPart: loans
+
+  LoanIdResource:
+    Type: AWS::ApiGateway::Resource
+    Properties:
+      RestApiId: !Ref RestApi
+      ParentId: !Ref LoansResource
+      PathPart: "{loan_id}"
+
+  CreateLoanMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref LoansResource
+      HttpMethod: POST
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LoanFunction.Arn}/invocations
+
+  ListLoansMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref LoansResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LoanFunction.Arn}/invocations
+
+  GetLoanMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref LoanIdResource
+      HttpMethod: GET
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.loan_id: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LoanFunction.Arn}/invocations
+
+  UpdateLoanMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref LoanIdResource
+      HttpMethod: PUT
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.loan_id: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LoanFunction.Arn}/invocations
+
+  DeleteLoanMethod:
+    Type: AWS::ApiGateway::Method
+    Properties:
+      RestApiId: !Ref RestApi
+      ResourceId: !Ref LoanIdResource
+      HttpMethod: DELETE
+      AuthorizationType: NONE
+      ApiKeyRequired: true
+      RequestParameters:
+        method.request.path.loan_id: true
+      Integration:
+        Type: AWS_PROXY
+        IntegrationHttpMethod: POST
+        Uri: !Sub arn:${AWS::Partition}:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${LoanFunction.Arn}/invocations
+
+  ApiDeployment:
+    Type: AWS::ApiGateway::Deployment
+    DependsOn:
+      - CreateLoanMethod
+      - ListLoansMethod
+      - GetLoanMethod
+      - UpdateLoanMethod
+      - DeleteLoanMethod
+    Properties:
+      RestApiId: !Ref RestApi
+      Description: Initial deployment (scripts/deploy.sh re-deploys on every run)
+
+  ApiStage:
+    Type: AWS::ApiGateway::Stage
+    Properties:
+      RestApiId: !Ref RestApi
+      DeploymentId: !Ref ApiDeployment
+      StageName: prod
+      MethodSettings:
+        - ResourcePath: "/*"
+          HttpMethod: "*"
+          MetricsEnabled: true
+          ThrottlingRateLimit: 10
+          ThrottlingBurstLimit: 20
+
+  # --------------------------------------------- API key + usage plan (auth)
+  LoanApiKey:
+    Type: AWS::ApiGateway::ApiKey
+    Properties:
+      Name: equipment-loan-key
+      Enabled: true
+
+  LoanUsagePlan:
+    Type: AWS::ApiGateway::UsagePlan
+    DependsOn: ApiStage
+    Properties:
+      UsagePlanName: equipment-loan-plan
+      ApiStages:
+        - ApiId: !Ref RestApi
+          Stage: prod
+      Throttle:
+        RateLimit: 10
+        BurstLimit: 20
+      Quota:
+        Limit: 5000
+        Period: DAY
+
+  LoanUsagePlanKey:
+    Type: AWS::ApiGateway::UsagePlanKey
+    Properties:
+      KeyId: !Ref LoanApiKey
+      KeyType: API_KEY
+      UsagePlanId: !Ref LoanUsagePlan
+
+Outputs:
+  ApiUrl:
+    Description: Base URL of the deployed API (stage prod)
+    Value: !Sub https://${RestApi}.execute-api.${AWS::Region}.amazonaws.com/prod
+  RestApiId:
+    Value: !Ref RestApi
+  ApiKeyId:
+    Description: Use `aws apigateway get-api-key --include-value` to read the key
+    Value: !Ref LoanApiKey
+  TableName:
+    Value: !Ref LoansTable
+  FunctionName:
+    Value: !Ref LoanFunction
