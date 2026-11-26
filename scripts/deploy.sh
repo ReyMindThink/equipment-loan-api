@@ -36,6 +36,7 @@ aws cloudformation package --template-file template.yaml \
 echo "==> [4/6] Deploying stack ${STACK}"
 aws cloudformation deploy --template-file packaged.yaml --stack-name "$STACK" \
   --parameter-overrides "LabRoleArn=${LAB_ROLE_ARN}" \
+  --role-arn "$LAB_ROLE_ARN" \
   --no-fail-on-empty-changeset
 
 out() {
