@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+# Local deploy outputs (contain the API key - never commit)
+.env.deploy
+packaged.yaml
+build/
+# OS / editor
+.DS_Store
+.vscode/
+.idea/
