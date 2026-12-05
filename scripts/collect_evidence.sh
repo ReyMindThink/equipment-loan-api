@@ -25,6 +25,7 @@ run 02_crud ./scripts/smoke_test.sh
 run 03_security ./scripts/security_test.sh
 run 04_persistence ./scripts/persistence_test.sh
 run 05_failure_recovery ./scripts/failure_recovery_test.sh
+run 06_backup_restore ./scripts/backup_restore_test.sh
 
 echo "Logs saved in evidence/:"
 ls -1 evidence

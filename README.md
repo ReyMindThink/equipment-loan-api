@@ -71,8 +71,8 @@ Uji ke AWS, setelah deploy (semua dijalankan di CloudShell dari folder repo):
 | `security_test.sh` | autentikasi, validasi input dan percobaan injeksi, HTTPS, rahasia tidak ada di repo |
 | `persistence_test.sh` | data tetap ada di DynamoDB dan bisa dibaca setelah Lambda dibuat ulang (cold start) |
 | `failure_recovery_test.sh` | Lambda diarahkan ke tabel yang tidak ada: API gagal dengan aman (500 umum, error tercatat di CloudWatch), lalu pulih setelah konfigurasi dikembalikan |
-| `backup_restore_test.sh` | backup DynamoDB, hapus data, restore ke tabel baru, salin kembali. Butuh sekitar 5-10 menit |
-| `collect_evidence.sh` | menjalankan lima script pertama berurutan dan menyimpan lognya di `evidence/` (API key, account id, dan email sesi disamarkan) |
+| `backup_restore_test.sh` | backup tabel ke S3, hapus satu data, restore dari backup. Fitur backup bawaan DynamoDB ditolak sandbox (`dynamodb:CreateBackup`), jadi backup dibuat dari hasil Scan |
+| `collect_evidence.sh` | menjalankan semua uji di atas berurutan dan menyimpan lognya di `evidence/` (API key, account id, dan email sesi disamarkan) |
 
 Contoh pemanggilan:
 
@@ -93,11 +93,10 @@ Script ini menghapus stack (Lambda, Function URL, tabel, log group), mengosongka
 ```bash
 aws cloudformation describe-stacks --stack-name equipment-loan-stack   # harus error "does not exist"
 aws dynamodb list-tables                                               # tidak ada EquipmentLoans
-aws dynamodb list-backups                                              # kosong
 aws s3 ls | grep equipment-loan                                        # kosong
 ```
 
-Kalau `backup_restore_test.sh` dijalankan dengan `KEEP=1`, hapus tabel `EquipmentLoans-restored-*` dan backup-nya secara manual.
+Kalau `backup_restore_test.sh` dijalankan dengan `KEEP=1`, file backup di `s3://<bucket>/backups/` ikut terhapus saat bucket dihapus oleh `teardown.sh`.
 
 ## Keamanan dan keterbatasan
 
