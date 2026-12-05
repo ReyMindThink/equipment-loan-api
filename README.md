@@ -72,7 +72,7 @@ Uji ke AWS, setelah deploy (semua dijalankan di CloudShell dari folder repo):
 | `persistence_test.sh` | data tetap ada di DynamoDB dan bisa dibaca setelah Lambda dibuat ulang (cold start) |
 | `failure_recovery_test.sh` | Lambda diarahkan ke tabel yang tidak ada: API gagal dengan aman (500 umum, error tercatat di CloudWatch), lalu pulih setelah konfigurasi dikembalikan |
 | `backup_restore_test.sh` | backup DynamoDB, hapus data, restore ke tabel baru, salin kembali. Butuh sekitar 5-10 menit |
-| `collect_evidence.sh` | menjalankan lima script pertama berurutan dan menyimpan lognya di `evidence/` (API key dan account id disamarkan) |
+| `collect_evidence.sh` | menjalankan lima script pertama berurutan dan menyimpan lognya di `evidence/` (API key, account id, dan email sesi disamarkan) |
 
 Contoh pemanggilan:
 

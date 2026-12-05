@@ -35,15 +35,15 @@ step "3. The failure is visible in CloudWatch Logs"
 FOUND=0
 for _ in 1 2 3 4; do
   sleep 5
-  FOUND="$(aws logs filter-log-events --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
-    --filter-pattern ResourceNotFoundException --query 'length(events)' --output text 2>/dev/null || echo 0)"
+  EVENTS="$(aws logs filter-log-events --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
+    --filter-pattern ResourceNotFoundException --output json 2>/dev/null)"
+  FOUND="$(jq '.events | length' <<<"$EVENTS" 2>/dev/null || echo 0)"
   [ "$FOUND" != "0" ] && break
 done
 echo "log events with ResourceNotFoundException: ${FOUND}"
 check "error was logged" test "$FOUND" != "0"
-aws logs filter-log-events --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
-  --filter-pattern ResourceNotFoundException --max-items 1 \
-  --query 'events[0].message' --output text | cut -c1-300
+echo "first and last line of the logged error:"
+jq -r '.events[0].message' <<<"$EVENTS" | sed -n '1p;$p' | cut -c1-200
 
 step "4. Recovery: restore the original configuration"
 set_env "$ORIG_ENV"

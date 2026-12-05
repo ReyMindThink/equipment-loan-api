@@ -41,7 +41,7 @@ check "same created_at" jq -e --arg t "$CREATED_AT" '.created_at == $t' <<<"$BOD
 step "5. Evidence of the cold start in CloudWatch Logs"
 sleep 8
 COLD="$(aws logs filter-log-events --log-group-name "$LOG_GROUP" --start-time "$START_MS" \
-  --filter-pattern '"Init Duration"' --query 'length(events)' --output text 2>/dev/null || echo 0)"
+  --filter-pattern '"Init Duration"' --output json 2>/dev/null | jq '.events | length')"
 echo "REPORT lines with 'Init Duration' since the restart: ${COLD}"
 
 step "6. The item is still listed"

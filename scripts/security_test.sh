@@ -79,7 +79,7 @@ echo "TLS: $(curl -sv -m 10 -o /dev/null -H "x-api-key: ${API_KEY}" "${API_URL}/
 
 step "4. Secrets and configuration"
 check ".env.deploy is not tracked by git" bash -c '! git ls-files --error-unmatch .env.deploy'
-check "no AWS access keys in tracked files" bash -c '! git grep -nIE "AKIA[0-9A-Z]{16}|aws_secret_access_key"'
+check "no AWS access keys in tracked files" bash -c '! git grep -nIE "AKIA[0-9A-Z]{16}|aws_secret_access_ke[y]"'
 check "deployed API key is not in tracked files" bash -c '! git grep -qIF -- "$0"' "$API_KEY"
 PARAM="$(aws cloudformation describe-stacks --stack-name "${STACK_NAME:-equipment-loan-stack}" \
   --query "Stacks[0].Parameters[?ParameterKey=='ApiKey'].ParameterValue" --output text)"
