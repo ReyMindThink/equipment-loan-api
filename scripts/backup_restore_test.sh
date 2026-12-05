@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Data recovery: save a backup of the table to S3, delete a loan on purpose, then
-# restore the missing items from the backup. DynamoDB's own backup feature
-# (CreateBackup) is denied in the Learner Lab sandbox, so the backup is a Scan
-# exported to the artifact bucket. Set KEEP=1 to keep the file in S3.
+# restore the missing items from the backup. The sandbox denies DynamoDB's own
+# backup (CreateBackup) and any direct write to the table from the CLI user, so
+# the backup is a Scan exported to the artifact bucket, and the restore is sent
+# to the Lambda function with "aws lambda invoke". Set KEEP=1 to keep the S3 file.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 # shellcheck disable=SC1091
@@ -53,19 +54,14 @@ expect 200 "delete loan A"
 kapi GET "/loans/${ID_A}"
 expect 404 "loan A is gone"
 
-step "4. Restore from the backup (items that already exist are skipped)"
+step "4. Restore from the backup through the Lambda function (existing items are skipped)"
 aws s3 cp "s3://${BUCKET}/${KEY}" "$WORK/restore.json" --only-show-errors
-RESTORED=0
-SKIPPED=0
-while IFS= read -r item; do
-  if aws dynamodb put-item --table-name "$TABLE" --item "$item" \
-    --condition-expression "attribute_not_exists(loan_id)" >/dev/null 2>&1; then
-    RESTORED=$((RESTORED + 1))
-  else
-    SKIPPED=$((SKIPPED + 1))
-  fi
-done < <(jq -c '.Items[]' "$WORK/restore.json")
-echo "restored: ${RESTORED}, already present: ${SKIPPED}"
+jq -c '{action: "restore", items: (.Items | map(map_values(.S // .N)))}' "$WORK/restore.json" > "$WORK/payload.json"
+echo "invoke status: $(aws lambda invoke --function-name "$FUNCTION" --cli-binary-format raw-in-base64-out \
+  --payload "file://$WORK/payload.json" --query StatusCode --output text "$WORK/result.json")"
+echo "function answer: $(cat "$WORK/result.json")"
+RESTORED="$(jq -r '.restored // 0' "$WORK/result.json")"
+SKIPPED="$(jq -r '.skipped // 0' "$WORK/result.json")"
 check "loan A was restored" test "$RESTORED" -ge 1
 check "loan B was left alone" test "$SKIPPED" -ge 1
 

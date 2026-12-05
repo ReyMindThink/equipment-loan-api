@@ -221,3 +221,34 @@ def test_no_api_key_configured_returns_403(table, monkeypatch):
 def test_trailing_slash_is_accepted(table):
     result = app.handler(make_event("GET", "/loans/"), None)
     assert result["statusCode"] == 200
+
+
+def test_restore_puts_back_missing_items_only(table):
+    _, kept = new_loan(equipment_name="kept")
+    gone = {
+        "loan_id": "7a93655f-d5bc-4e02-b661-a2a4b45639ba",
+        "equipment_name": "gone",
+        "borrower_name": "x",
+        "due_date": future(),
+        "status": "BORROWED",
+    }
+    result = app.handler({"action": "restore", "items": [gone, kept]}, None)
+    assert result == {"restored": 1, "skipped": 1}
+    status, body = call("GET", "/loans/{loan_id}", loan_id=gone["loan_id"])
+    assert status == 200 and body["equipment_name"] == "gone"
+    assert call("GET", "/loans/{loan_id}", loan_id=kept["loan_id"])[1]["equipment_name"] == "kept"
+
+
+def test_restore_skips_items_without_a_valid_id(table):
+    items = [{"loan_id": "not-a-uuid"}, {"equipment_name": "no id"}, "text"]
+    result = app.handler({"action": "restore", "items": items}, None)
+    assert result == {"restored": 0, "skipped": 3}
+
+
+def test_restore_is_not_reachable_through_the_function_url(table):
+    event = make_event("POST", "/loans", key=None)
+    event["action"] = "restore"
+    event["items"] = [{"loan_id": "7a93655f-d5bc-4e02-b661-a2a4b45639ba"}]
+    result = app.handler(event, None)
+    assert result["statusCode"] == 403
+    assert call("GET", "/loans")[1]["count"] == 0

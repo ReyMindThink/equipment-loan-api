@@ -71,7 +71,7 @@ Uji ke AWS, setelah deploy (semua dijalankan di CloudShell dari folder repo):
 | `security_test.sh` | autentikasi, validasi input dan percobaan injeksi, HTTPS, rahasia tidak ada di repo |
 | `persistence_test.sh` | data tetap ada di DynamoDB dan bisa dibaca setelah Lambda dibuat ulang (cold start) |
 | `failure_recovery_test.sh` | Lambda diarahkan ke tabel yang tidak ada: API gagal dengan aman (500 umum, error tercatat di CloudWatch), lalu pulih setelah konfigurasi dikembalikan |
-| `backup_restore_test.sh` | backup tabel ke S3, hapus satu data, restore dari backup. Fitur backup bawaan DynamoDB ditolak sandbox (`dynamodb:CreateBackup`), jadi backup dibuat dari hasil Scan |
+| `backup_restore_test.sh` | backup tabel ke S3, hapus satu data, restore dari backup lewat `aws lambda invoke`. Sandbox menolak `dynamodb:CreateBackup` dan semua penulisan langsung ke tabel dari CLI, jadi backup dibuat dari hasil Scan dan penulisan dilakukan oleh Lambda |
 | `collect_evidence.sh` | menjalankan semua uji di atas berurutan dan menyimpan lognya di `evidence/` (API key, account id, dan email sesi disamarkan) |
 
 Contoh pemanggilan:
@@ -104,6 +104,7 @@ Kalau `backup_restore_test.sh` dijalankan dengan `KEEP=1`, file backup di `s3://
 - Tidak ada VPC. Lambda dan DynamoDB adalah layanan terkelola, jadi tidak ada server atau port yang harus diamankan.
 - API key disimpan sebagai environment variable Lambda dan bukan identitas pengguna. Untuk produksi, ini perlu diganti dengan Secrets Manager dan Cognito.
 - Tanpa API Gateway tidak ada throttling bawaan.
+- Fungsi punya jalur pemeliharaan `{"action": "restore"}` untuk mengembalikan data dari backup. Jalur ini hanya bisa dipanggil lewat `aws lambda invoke` (butuh kredensial IAM). Request dari Function URL selalu membawa `requestContext`, jadi tidak bisa mencapainya, dan ada unit test untuk itu.
 - `GET /loans` memakai Scan. Ini cukup untuk data kecil, dan untuk data besar perlu index pada `status`.
 
 ## Struktur

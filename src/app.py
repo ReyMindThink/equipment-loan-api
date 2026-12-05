@@ -8,6 +8,9 @@ Routes:
     DELETE /loans/{loan_id}    delete a loan
 
 Every request needs a valid x-api-key header.
+
+Maintenance: a direct "aws lambda invoke" with {"action": "restore", "items": [...]}
+puts back items that are missing from the table (used after a data loss).
 """
 import base64
 import hmac
@@ -272,6 +275,30 @@ def delete_loan(event):
     return response(200, {"message": "Loan deleted.", "loan_id": loan_id})
 
 
+def restore_items(event):
+    """Put back backed-up items that are missing from the table.
+
+    This only runs for a direct Lambda invoke, which needs IAM credentials.
+    Events that come through the Function URL always have requestContext, so
+    internet clients cannot reach it.
+    """
+    restored = skipped = 0
+    for item in event.get("items") or []:
+        if not isinstance(item, dict) or not _UUID_RE.match(str(item.get("loan_id", ""))):
+            skipped += 1
+            continue
+        try:
+            get_table().put_item(
+                Item=item, ConditionExpression="attribute_not_exists(loan_id)"
+            )
+            restored += 1
+        except ClientError as err:
+            if err.response["Error"]["Code"] != "ConditionalCheckFailedException":
+                raise
+            skipped += 1  # already in the table, leave it as it is
+    return {"restored": restored, "skipped": skipped}
+
+
 ROUTES = {
     ("POST", "/loans"): create_loan,
     ("GET", "/loans"): list_loans,
@@ -304,6 +331,8 @@ def resolve(event):
 
 
 def handler(event, context):
+    if "requestContext" not in event and event.get("action") == "restore":
+        return restore_items(event)
     method, route_name, params = resolve(event)
     LOG.info(
         json.dumps(
