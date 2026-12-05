@@ -29,6 +29,17 @@ Satu entitas, `Loan`:
 
 Setiap request harus membawa header `x-api-key`. Tanpa key atau dengan key salah, API membalas 403. Input yang tidak valid dibalas 400.
 
+## Layanan AWS yang dipakai
+
+| Layanan | Fungsi |
+|---|---|
+| Lambda (Python 3.12, 128 MB, timeout 10 s) | menjalankan validasi dan logika CRUD |
+| Lambda Function URL | endpoint HTTPS publik, `AuthType NONE` (API key dicek di dalam fungsi) |
+| DynamoDB (on-demand, key `loan_id`) | penyimpanan data peminjaman |
+| CloudWatch Logs (retensi 7 hari) | log request dan error |
+| CloudFormation dan S3 | deploy lewat template, S3 hanya untuk paket kode |
+| IAM `LabRole` | role eksekusi Lambda dan role layanan CloudFormation |
+
 ## Cara deploy
 
 Dijalankan di AWS CloudShell (region us-east-1) setelah lab di-start:
@@ -51,12 +62,17 @@ pytest -q
 cfn-lint --ignore-checks W3002 -- template.yaml
 ```
 
-Uji ke AWS, setelah deploy:
+Uji ke AWS, setelah deploy (semua dijalankan di CloudShell dari folder repo):
 
-```bash
-./scripts/connectivity_check.sh   # identitas, resource, 403 tanpa key, 200 dengan key
-./scripts/smoke_test.sh           # CRUD lengkap, tiap langkah PASS atau FAIL
-```
+| Script | Yang diuji |
+|---|---|
+| `connectivity_check.sh` | identitas akun, stack, tabel, fungsi, Function URL, 403 tanpa key, 200 dengan key |
+| `smoke_test.sh` | CRUD lengkap, tiap langkah PASS atau FAIL |
+| `security_test.sh` | autentikasi, validasi input dan percobaan injeksi, HTTPS, rahasia tidak ada di repo |
+| `persistence_test.sh` | data tetap ada di DynamoDB dan bisa dibaca setelah Lambda dibuat ulang (cold start) |
+| `failure_recovery_test.sh` | Lambda diarahkan ke tabel yang tidak ada: API gagal dengan aman (500 umum, error tercatat di CloudWatch), lalu pulih setelah konfigurasi dikembalikan |
+| `backup_restore_test.sh` | backup DynamoDB, hapus data, restore ke tabel baru, salin kembali. Butuh sekitar 5-10 menit |
+| `collect_evidence.sh` | menjalankan lima script pertama berurutan dan menyimpan lognya di `evidence/` (API key dan account id disamarkan) |
 
 Contoh pemanggilan:
 
@@ -66,7 +82,22 @@ curl -X POST "$API_URL/loans" -H "x-api-key: $API_KEY" -H "Content-Type: applica
   -d '{"equipment_name":"Arduino Uno R3","borrower_name":"Rasyid","due_date":"2026-12-10"}'
 ```
 
-Setelah selesai, hapus semua resource dengan `./scripts/teardown.sh`.
+## Cleanup
+
+```bash
+./scripts/teardown.sh
+```
+
+Script ini menghapus stack (Lambda, Function URL, tabel, log group), mengosongkan dan menghapus bucket S3, lalu menghapus `.env.deploy`. Untuk memastikan tidak ada yang tersisa:
+
+```bash
+aws cloudformation describe-stacks --stack-name equipment-loan-stack   # harus error "does not exist"
+aws dynamodb list-tables                                               # tidak ada EquipmentLoans
+aws dynamodb list-backups                                              # kosong
+aws s3 ls | grep equipment-loan                                        # kosong
+```
+
+Kalau `backup_restore_test.sh` dijalankan dengan `KEEP=1`, hapus tabel `EquipmentLoans-restored-*` dan backup-nya secara manual.
 
 ## Keamanan dan keterbatasan
 
@@ -81,6 +112,6 @@ Setelah selesai, hapus semua resource dengan `./scripts/teardown.sh`.
 - `template.yaml`: template CloudFormation (DynamoDB, Lambda, Function URL, log group)
 - `src/app.py`: kode Lambda
 - `tests/`: unit test
-- `scripts/`: deploy, uji, dan teardown
+- `scripts/`: deploy, uji (konektivitas, CRUD, keamanan, persistensi, failure/recovery, backup), dan teardown
 - `iam/`: policy least-privilege sebagai referensi
 - `docs/`: diagram arsitektur dan design brief
